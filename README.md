@@ -22,7 +22,7 @@ response before magpie does. It re-emits **only key-level 400s** as `401`:
 
 | Gemini answers | plugin returns | magpie then |
 |---|---|---|
-| `400` key invalid / expired / not found | **`401`** | marks that account refused and moves on at once — next key, next group member |
+| `400` key invalid / expired / not found / malformed (`Invalid Auth key.`) | **`401`** | marks that account refused and moves on at once — next key, next group member |
 | `400` anything else (shape, modality, safety) | `400` as-is | unchanged (never asked again, same as before) |
 | any other status | as-is | unchanged |
 
@@ -59,15 +59,32 @@ magpie provider set gemini-keyguard proxy=socks5://127.0.0.1:4220
 
 ## Models
 
-Static list (present before sign-in): `gemini-3.5-flash-lite`,
-`gemini-3.5-flash`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`,
-`gemini-2.5-pro`, `gemini-flash-latest`, `gemini-flash-lite-latest`.
-Override or extend them in the provider block of `providers.json`.
+The account's own catalog is live: `provider.models()` asks Gemini's
+`/v1beta/models` with that account's key, keeps everything that supports
+`generateContent`, drops non-chat modalities (tts, live, embedding, transcribe,
+robotics, lyria, genie, aqa), and takes names and context/output limits from the
+API. A model the vendor adds shows up on the next refresh with no plugin update.
+Every key's project lists 67 models today; 39 of them are chat-capable.
+
+A static list of 19 (including `gemini-4-hydrogen/carbon/neon/argon`, the
+`3.6/3.7/3.8-flash` line, `gemma-4`) is a fallback only: before sign-in, or if
+the catalog request fails, so the provider row never shows "0 models".
+
+**magpie's 24-model default.** With no model picked for the provider, magpie
+exposes only the first 24 of its catalog (`none picked, so only the first 24`).
+Expose the rest with:
+
+```sh
+magpie provider models gemini-keyguard +gemini-4-hydrogen
+```
+
+or tick them in Providers › Gemini (KeyGuard). `magpie provider models
+gemini-keyguard` shows the exposed count and what is held back.
 
 ## Verify
 
 ```sh
-node --test test/
+node --test test/guard.test.mjs
 ```
 
 End to end: a routing group whose first member is this provider with one expired

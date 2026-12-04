@@ -93,3 +93,9 @@ test("guardFetch: content-length and content-encoding are dropped on a remap", a
   assert.equal(res.headers.get("content-length"), null)
   assert.equal(res.headers.get("content-encoding"), null)
 })
+test("isKeyErrorBody: 'Invalid Auth key.' (malformed key) is a key error", () => {
+  assert.equal(
+    isKeyErrorBody(JSON.stringify({ error: { code: 400, message: "Invalid Auth key.", status: "INVALID_ARGUMENT" } })),
+    true,
+  )
+})
