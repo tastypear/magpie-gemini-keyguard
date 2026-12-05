@@ -99,3 +99,143 @@ test("isKeyErrorBody: 'Invalid Auth key.' (malformed key) is a key error", () =>
     true,
   )
 })
+
+// ---- thought-signal normalization ------------------------------------------
+
+const chunk = (delta, extra = {}) => JSON.stringify({ choices: [{ index: 0, delta, ...extra }] })
+const sse = (...frames) =>
+  frames.map((f) => `data: ${f}\n\n`).join("") + "data: [DONE]\n\n"
+
+const sseFetch = (body) => async () =>
+  new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+
+async function frames(res) {
+  const text = await res.text()
+  return text
+    .split("\n\n")
+    .filter((f) => f.trim() !== "")
+    .map((f) => (f.startsWith("data: ") ? f.slice(6) : f))
+    .map((f) => (f === "[DONE]" ? f : JSON.parse(f)))
+}
+
+test("guardFetch: marked <thought> chunk and unmarked close become reasoning_content and clean text", async () => {
+  const body = sse(
+    chunk({ content: "<thought>**Thinking**\n\nI see 30 students.", extra_content: { google: { thought: true } } }),
+    chunk({ content: "</thought>这是一个和差问题，两种方法：\n\n**方法一**" }),
+    chunk({ role: "assistant" }, { finish_reason: "stop" }),
+  )
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.deepEqual(out[0].choices[0].delta, { content: "", reasoning_content: "**Thinking**\n\nI see 30 students." })
+  assert.equal(out[1].choices[0].delta.content, "这是一个和差问题，两种方法：\n\n**方法一**")
+  assert.equal(out[1].choices[0].delta.extra_content, undefined)
+  assert.equal(out[3], "[DONE]")
+})
+
+// a marked chunk's own text is thinking to the native decoder (markedThought
+// sends everything it reads as thinking), tags included as boundaries only
+test("guardFetch: a thought_signature on a content chunk is kept, the thought flag goes", async () => {
+  const body = sse(
+    chunk({ content: "<thought>plan", extra_content: { google: { thought: true, thought_signature: "sigA" } } }),
+    chunk({ content: "</thought>done" }),
+  )
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.equal(out[0].choices[0].delta.reasoning_content, "plan")
+  assert.equal(out[0].choices[0].delta.content, "")
+  assert.deepEqual(out[0].choices[0].delta.extra_content, { google: { thought_signature: "sigA" } })
+  assert.equal(out[1].choices[0].delta.content, "done")
+})
+
+test("guardFetch: tool-call chunks and their signatures pass untouched", async () => {
+  const call = {
+    type: "function",
+    id: "call_1",
+    function: { name: "run", arguments: "{\"cmd\":\"ls\"}" },
+    extra_content: { google: { thought_signature: "EqMBCqAB..." } },
+  }
+  const body = sse(chunk({ tool_calls: [call] }), chunk({ role: "assistant" }, { finish_reason: "tool_calls" }))
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.deepEqual(out[0].choices[0].delta.tool_calls, [call])
+})
+
+test("guardFetch: tags split across chunks are still read", async () => {
+  const body = sse(
+    chunk({ content: "<thou", extra_content: { google: { thought: true } } }),
+    chunk({ content: "ght>hidden mid", extra_content: { google: { thought: true } } }),
+    chunk({ content: "</th" }),
+    chunk({ content: "ought>answer" }),
+  )
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.equal(out[0].choices[0].delta.reasoning_content ?? "", "")
+  assert.equal(out[1].choices[0].delta.reasoning_content, "hidden mid")
+  assert.equal(out[3].choices[0].delta.content, "answer")
+})
+
+test("guardFetch: an unmarked leading <think> block is taken as thinking, like the native decoder does", async () => {
+  const body = sse(chunk({ content: "<think>reasoning here</think>" }), chunk({ content: "the answer" }))
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.equal(out[0].choices[0].delta.reasoning_content, "reasoning here")
+  assert.equal(out[1].choices[0].delta.content, "the answer")
+})
+
+test("guardFetch: a close tag written inside Markdown code is an example, not the close", async () => {
+  const body = sse(
+    chunk({ content: "<think>使用 `<think>…</think>` 标签", extra_content: { google: { thought: true } } }),
+    chunk({ content: "</think>real close" }),
+  )
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.equal(out[0].choices[0].delta.reasoning_content, "使用 `<think>…</think>` 标签")
+  assert.equal(out[1].choices[0].delta.content, "real close")
+})
+
+test("guardFetch: a whole JSON reply is normalized the same way", async () => {
+  const doc = {
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content: "<thought>**Planning**</thought>the answer",
+          extra_content: { google: { thought: true } },
+        },
+        finish_reason: "stop",
+      },
+    ],
+  }
+  const res = await guardFetch(fake(200, JSON.stringify(doc)))(null, {})
+  const out = JSON.parse(await res.text())
+  assert.equal(out.choices[0].message.reasoning_content, "**Planning**")
+  assert.equal(out.choices[0].message.content, "the answer")
+  assert.equal(out.choices[0].message.extra_content, undefined)
+})
+
+test("guardFetch: a whole JSON reply that is no chat completion passes through as text", async () => {
+  const body = JSON.stringify({ error: { message: "quota", code: 429 } })
+  const res = await guardFetch(fake(429, body))(null, {})
+  assert.equal(await res.text(), body)
+})
+
+test("guardFetch: error and usage frames inside a stream pass untouched", async () => {
+  const body = 'data: {"error":{"message":"mid"}}\n\n' + sse(chunk({ content: "<thought>t</thought>a" }))
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.deepEqual(out[0], { error: { message: "mid" } })
+  assert.equal(out[1].choices[0].delta.content, "a")
+})
+
+test("guardFetch: reasoning_content Google already sent is kept and grown", async () => {
+  const body = sse(
+    chunk({ reasoning_content: "field thought", content: "<thought>text thought</thought>" }),
+  )
+  const out = await frames(await guardFetch(sseFetch(body))(null, {}))
+  assert.equal(out[0].choices[0].delta.reasoning_content, "field thoughttext thought")
+  assert.equal(out[0].choices[0].delta.content, "")
+})
+
+test("guardFetch: stream headers lose content-length only", async () => {
+  const res = await guardFetch(async () =>
+    new Response(sse(chunk({ content: "hi" })), {
+      status: 200,
+      headers: { "content-type": "text/event-stream", "content-length": "10" },
+    }),
+  )(null, {})
+  assert.equal(res.headers.get("content-length"), null)
+})
