@@ -1,7 +1,7 @@
 {
   "name": "magpie-gemini-keyguard",
   "version": "0.3.0",
-  "description": "magpie provider plugin for Gemini AI Studio API keys: a dead-key 400 becomes a sign-in refusal so magpie switches account or group member instead of failing, and Gemini's <thought> tags are normalized the way the native Google Gemini provider reads them",
+  "description": "magpie provider plugin for Gemini AI Studio API keys: a 400 becomes a sign-in refusal so magpie switches account or group member instead of failing, and Gemini's <thought> tags are normalized the way the native Google Gemini provider reads them",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",

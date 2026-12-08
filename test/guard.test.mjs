@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { guardFetch, isKeyErrorBody } from "../index.mjs"
+import { guardFetch } from "../index.mjs"
 
 // The exact body Google returned for an expired AI Studio key (observed live).
 const EXPIRED_NATIVE = JSON.stringify({
@@ -25,44 +25,35 @@ const EXPIRED_OPENAI = JSON.stringify({
   error: { message: "API key not valid. Please pass a valid API key.", type: "invalid_request_error" },
 })
 
+// The body Gemini's OpenAI-compatible endpoint now answers a refused key
+// with: an array of error objects with the "Please pass a valid API key"
+// wording (observed live, after the 2026 update).
+const NEW_BODY = JSON.stringify([{ error: { code: 400, message: "Please pass a valid API key", status: "INVALID_ARGUMENT" } }])
+
+// A 400 about the request's shape, not the key.
 const NOT_A_KEY_ERROR = JSON.stringify({
   error: { code: 400, message: "Invalid JSON payload received. Unknown name \"foo\".", status: "INVALID_ARGUMENT" },
-})
-
-test("isKeyErrorBody: native Google expired-key 400", () => {
-  assert.equal(isKeyErrorBody(EXPIRED_NATIVE), true)
-})
-
-test("isKeyErrorBody: OpenAI-compatible key 400", () => {
-  assert.equal(isKeyErrorBody(EXPIRED_OPENAI), true)
-})
-
-test("isKeyErrorBody: other 400 is not a key error", () => {
-  assert.equal(isKeyErrorBody(NOT_A_KEY_ERROR), false)
-})
-
-test("isKeyErrorBody: empty and garbage bodies", () => {
-  assert.equal(isKeyErrorBody(""), false)
-  assert.equal(isKeyErrorBody("<html>502</html>"), false)
-})
-
-test("isKeyErrorBody: plain-text reason also matches", () => {
-  assert.equal(isKeyErrorBody("API_KEY_INVALID"), true)
 })
 
 const fake = (status, body, headers = {}) => async () =>
   new Response(body, { status, statusText: "x", headers: { "content-type": "application/json", ...headers } })
 
-test("guardFetch: key 400 becomes 401, body and content-type kept", async () => {
+test("guardFetch: 400 becomes 401, body and content-type kept", async () => {
   const res = await guardFetch(fake(400, EXPIRED_NATIVE))(null, {})
   assert.equal(res.status, 401)
   assert.equal(await res.text(), EXPIRED_NATIVE)
   assert.equal(res.headers.get("content-type"), "application/json")
 })
 
-test("guardFetch: non-key 400 stays 400", async () => {
+test("guardFetch: the 2026 array body becomes 401, untouched", async () => {
+  const res = await guardFetch(fake(400, NEW_BODY))(null, {})
+  assert.equal(res.status, 401)
+  assert.equal(await res.text(), NEW_BODY)
+})
+
+test("guardFetch: a 400 about anything else becomes 401 too", async () => {
   const res = await guardFetch(fake(400, NOT_A_KEY_ERROR))(null, {})
-  assert.equal(res.status, 400)
+  assert.equal(res.status, 401)
   assert.equal(await res.text(), NOT_A_KEY_ERROR)
 })
 
@@ -92,12 +83,6 @@ test("guardFetch: content-length and content-encoding are dropped on a remap", a
   assert.equal(res.status, 401)
   assert.equal(res.headers.get("content-length"), null)
   assert.equal(res.headers.get("content-encoding"), null)
-})
-test("isKeyErrorBody: 'Invalid Auth key.' (malformed key) is a key error", () => {
-  assert.equal(
-    isKeyErrorBody(JSON.stringify({ error: { code: 400, message: "Invalid Auth key.", status: "INVALID_ARGUMENT" } })),
-    true,
-  )
 })
 
 // ---- thought-signal normalization ------------------------------------------
@@ -240,30 +225,3 @@ test("guardFetch: stream headers lose content-length only", async () => {
   assert.equal(res.headers.get("content-length"), null)
 })
 
-// ---- the 2026 "Please pass a valid API key" wording and array bodies -------
-
-// The body Gemini's OpenAI-compatible endpoint now answers a refused key
-// with (observed live, after the 2026 update): an array of error objects.
-const NEW_BODY = JSON.stringify([{ error: { code: 400, message: "Please pass a valid API key", status: "INVALID_ARGUMENT" } }])
-
-test("isKeyErrorBody: 'Please pass a valid API key' in an array body is a key error", () => {
-  assert.equal(isKeyErrorBody(NEW_BODY), true)
-})
-
-test("isKeyErrorBody: a bare array of error objects is read element by element", () => {
-  assert.equal(
-    isKeyErrorBody(JSON.stringify([{ message: "nothing here" }, { error: { message: "API key expired. Please renew the API key." } }])),
-    true,
-  )
-  assert.equal(isKeyErrorBody(JSON.stringify([{ message: "model not found" }])), false)
-})
-
-test("isKeyErrorBody: 'pass a valid API key' in the wrapped object shape too", () => {
-  assert.equal(isKeyErrorBody(JSON.stringify({ error: { message: "Please pass a valid API key", status: "INVALID_ARGUMENT" } })), true)
-})
-
-test("guardFetch: the new body's 400 becomes 401, the array body untouched", async () => {
-  const res = await guardFetch(fake(400, NEW_BODY))(null, {})
-  assert.equal(res.status, 401)
-  assert.equal(await res.text(), NEW_BODY)
-})

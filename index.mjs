@@ -1,18 +1,19 @@
 // magpie-gemini-keyguard — a magpie / OpenCode provider plugin for Gemini
-// (AI Studio API keys) that turns a dead-key 400 into a sign-in refusal, so
-// magpie moves to the next account or routing-group member instead of handing
-// the 400 to the agent.
+// (AI Studio API keys) that turns a 400 into a sign-in refusal, so magpie
+// moves to the next account or routing-group member instead of handing the
+// 400 to the agent.
 //
 // Why this exists: magpie never retries a generic 400 ("Any other 400 is never
-// asked again", docs/reference.md). Gemini answers a dead key with
-// `400 INVALID_ARGUMENT / reason: API_KEY_INVALID` ("API key expired"), which
-// lands in that bucket: no key rotation, no group fallback, no provider
-// fallback. Re-emitting that particular 400 as 401 makes magpie treat the
-// account as a refused sign-in — it is marked and skipped, and the same
-// request goes to the next candidate at once.
-//
-// Not every 400 is a key error: request-shape 400s (bad max_tokens, invalid
-// modality, safety refusals) are passed through untouched.
+// asked again", docs/reference.md). A dead AI Studio key is answered with
+// exactly that — `400 INVALID_ARGUMENT` ("Please pass a valid API key",
+// "API key expired"), or a 400 of another wording — which lands in that
+// bucket: no key rotation, no group fallback, no provider fallback.
+// Re-emitting the 400 as 401 makes magpie treat the account as a refused
+// sign-in — it is marked and skipped, and the same request goes to the next
+// candidate at once. Every 400 is taken this way, whatever it says: a
+// request-shape 400 (bad max_tokens, invalid modality, a safety refusal)
+// moves the request to the next account like a dead key's does, which is
+// the failover this provider is here for.
 //
 // Thought tags: for a plugin's Chat upstream magpie decodes the reply with
 // the tag stripping off (chatDecoder{past: true} — "a plugin's Chat text is
@@ -131,50 +132,6 @@ async function liveModels(auth) {
       }
     })
     .filter((m) => m.id && m.methods.includes("generateContent") && !NOT_CHAT.test(m.id))
-}
-
-// Only these reasons/messages are a dead or rejected key. Everything else —
-// including other 400s — must keep its status. Google's own wordings for a
-// key it refuses: "Please pass a valid API key" (the OpenAI-compatible
-// endpoint's wording since late 2026), the native "API_KEY_INVALID"
-// reason, "API key expired", "API key not valid", "Invalid Auth key.".
-const KEY_ERROR =
-  /API_KEY_INVALID|API key (?:is )?(?:not valid|expired|not found)|API key not valid|invalid (?:auth|api) key|valid API key|pass a valid API key|api key (?:not )?(?:provided|missing)|missing (?:an )?API key|UNAUTHENTICATED|ACCESS_TOKEN_TYPE_UNSUPPORTED/i
-
-/**
- * Does a Gemini error body (native or OpenAI-compatible shape) say the key
- * itself is the problem? The body may be a single error object, one wrapped
- * in `{"error": …}`, or an array of them (Google has wrapped a refused
- * request's error in a list).
- * @param {string} text response body
- * @returns {boolean}
- */
-export function isKeyErrorBody(text) {
-  if (!text) return false
-  const s = String(text)
-  const parts = []
-  const say = (err) => {
-    if (!err || typeof err !== "object") return
-    if (typeof err.message === "string") parts.push(err.message)
-    if (typeof err.status === "string") parts.push(err.status)
-    if (Array.isArray(err.details)) {
-      for (const d of err.details) if (d && typeof d.reason === "string") parts.push(d.reason)
-    }
-  }
-  try {
-    const j = JSON.parse(s)
-    if (j && typeof j === "object") {
-      if (Array.isArray(j)) {
-        for (const e of j) say(typeof e === "object" && e ? e.error ?? e : null)
-      } else {
-        say(j.error ?? j)
-      }
-      if (typeof j.message === "string") parts.push(j.message)
-    }
-  } catch {
-    // not JSON: the raw text carries the reason in practice
-  }
-  return KEY_ERROR.test(parts.length ? parts.join(" ") : s)
 }
 
 function withoutLength(headers) {
@@ -445,11 +402,11 @@ async function normalizeWhole(res, st) {
 }
 
 /**
- * Wrap a fetch so a key-level 400 becomes `status` (401 by default), and a
- * Gemini reply's thought signals are normalized the way the native Google
- * Gemini provider's decoder would read them (see the notes at the top).
- * The 400's body is kept as sent, so the agent still shows Gemini's own
- * words.
+ * Wrap a fetch so every 400 becomes `status` (401 by default) — whatever
+ * Gemini's 400 says, a dead key's or a request's — and a Gemini reply's
+ * thought signals are normalized the way the native Google Gemini provider's
+ * decoder would read them (see the notes at the top). The 400's body is
+ * kept as sent, so the agent still shows Gemini's own words.
  * @param {(input: any, init?: any) => Promise<Response>} baseFetch
  * @param {{ status?: 401 | 429 }} [options]
  */
@@ -459,14 +416,10 @@ export function guardFetch(baseFetch, options = {}) {
     const res = await baseFetch(input, init)
     if (res.status === 400) {
       const text = await res.text()
-      const headers = withoutLength(res.headers)
-      if (!isKeyErrorBody(text)) {
-        return new Response(text, { status: 400, statusText: res.statusText, headers })
-      }
       return new Response(text, {
         status,
         statusText: status === 429 ? "Too Many Requests" : "Unauthorized",
-        headers,
+        headers: withoutLength(res.headers),
       })
     }
     const ct = res.headers.get("content-type") ?? ""
