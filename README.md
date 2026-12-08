@@ -22,7 +22,7 @@ response before magpie does. It re-emits **only key-level 400s** as `401`:
 
 | Gemini answers | plugin returns | magpie then |
 |---|---|---|
-| `400` key invalid / expired / not found / malformed (`Invalid Auth key.`) | **`401`** | marks that account refused and moves on at once — next key, next group member |
+| `400` key invalid / expired / not found / malformed (`Invalid Auth key.`, `Please pass a valid API key`) | **`401`** | marks that account refused and moves on at once — next key, next group member |
 | `400` anything else (shape, modality, safety) | `400` as-is | unchanged (never asked again, same as before) |
 | any other status | as-is | unchanged |
 

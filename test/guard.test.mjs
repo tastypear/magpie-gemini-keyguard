@@ -239,3 +239,31 @@ test("guardFetch: stream headers lose content-length only", async () => {
   )(null, {})
   assert.equal(res.headers.get("content-length"), null)
 })
+
+// ---- the 2026 "Please pass a valid API key" wording and array bodies -------
+
+// The body Gemini's OpenAI-compatible endpoint now answers a refused key
+// with (observed live, after the 2026 update): an array of error objects.
+const NEW_BODY = JSON.stringify([{ error: { code: 400, message: "Please pass a valid API key", status: "INVALID_ARGUMENT" } }])
+
+test("isKeyErrorBody: 'Please pass a valid API key' in an array body is a key error", () => {
+  assert.equal(isKeyErrorBody(NEW_BODY), true)
+})
+
+test("isKeyErrorBody: a bare array of error objects is read element by element", () => {
+  assert.equal(
+    isKeyErrorBody(JSON.stringify([{ message: "nothing here" }, { error: { message: "API key expired. Please renew the API key." } }])),
+    true,
+  )
+  assert.equal(isKeyErrorBody(JSON.stringify([{ message: "model not found" }])), false)
+})
+
+test("isKeyErrorBody: 'pass a valid API key' in the wrapped object shape too", () => {
+  assert.equal(isKeyErrorBody(JSON.stringify({ error: { message: "Please pass a valid API key", status: "INVALID_ARGUMENT" } })), true)
+})
+
+test("guardFetch: the new body's 400 becomes 401, the array body untouched", async () => {
+  const res = await guardFetch(fake(400, NEW_BODY))(null, {})
+  assert.equal(res.status, 401)
+  assert.equal(await res.text(), NEW_BODY)
+})

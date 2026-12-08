@@ -134,13 +134,18 @@ async function liveModels(auth) {
 }
 
 // Only these reasons/messages are a dead or rejected key. Everything else —
-// including other 400s — must keep its status.
+// including other 400s — must keep its status. Google's own wordings for a
+// key it refuses: "Please pass a valid API key" (the OpenAI-compatible
+// endpoint's wording since late 2026), the native "API_KEY_INVALID"
+// reason, "API key expired", "API key not valid", "Invalid Auth key.".
 const KEY_ERROR =
-  /API_KEY_INVALID|API key (?:is )?(?:not valid|expired|not found)|API key not valid|invalid (?:auth|api) key|UNAUTHENTICATED|ACCESS_TOKEN_TYPE_UNSUPPORTED/i
+  /API_KEY_INVALID|API key (?:is )?(?:not valid|expired|not found)|API key not valid|invalid (?:auth|api) key|valid API key|pass a valid API key|api key (?:not )?(?:provided|missing)|missing (?:an )?API key|UNAUTHENTICATED|ACCESS_TOKEN_TYPE_UNSUPPORTED/i
 
 /**
  * Does a Gemini error body (native or OpenAI-compatible shape) say the key
- * itself is the problem?
+ * itself is the problem? The body may be a single error object, one wrapped
+ * in `{"error": …}`, or an array of them (Google has wrapped a refused
+ * request's error in a list).
  * @param {string} text response body
  * @returns {boolean}
  */
@@ -148,17 +153,24 @@ export function isKeyErrorBody(text) {
   if (!text) return false
   const s = String(text)
   const parts = []
+  const say = (err) => {
+    if (!err || typeof err !== "object") return
+    if (typeof err.message === "string") parts.push(err.message)
+    if (typeof err.status === "string") parts.push(err.status)
+    if (Array.isArray(err.details)) {
+      for (const d of err.details) if (d && typeof d.reason === "string") parts.push(d.reason)
+    }
+  }
   try {
     const j = JSON.parse(s)
-    const err = j && typeof j === "object" ? (j.error ?? j) : null
-    if (err && typeof err === "object") {
-      if (typeof err.message === "string") parts.push(err.message)
-      if (typeof err.status === "string") parts.push(err.status)
-      if (Array.isArray(err.details)) {
-        for (const d of err.details) if (d && typeof d.reason === "string") parts.push(d.reason)
+    if (j && typeof j === "object") {
+      if (Array.isArray(j)) {
+        for (const e of j) say(typeof e === "object" && e ? e.error ?? e : null)
+      } else {
+        say(j.error ?? j)
       }
+      if (typeof j.message === "string") parts.push(j.message)
     }
-    if (typeof j?.message === "string") parts.push(j.message)
   } catch {
     // not JSON: the raw text carries the reason in practice
   }
